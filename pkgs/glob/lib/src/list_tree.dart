@@ -253,6 +253,28 @@ class _ListTreeNode {
         sequence.nodes.length == 1 && sequence.nodes.first is LiteralNode);
   }
 
+  /// Follow literal intermediate directories directly when case matters.
+  /// Otherwise we need the actual spelling from disk, except for `.` and
+  /// `..`, which never appear in directory listings.
+  Iterable<(String, _ListTreeNode)> get _directChildren sync* {
+    final allLiterals = _caseSensitive && _isIntermediate;
+    for (final entry in children!.entries) {
+      if (entry.key.nodes case [LiteralNode(:final text)]) {
+        if (allLiterals || text == '.' || text == '..') {
+          yield (text, entry.value);
+        }
+      }
+    }
+  }
+
+  // Only an ordinary literal can be retried by name after a directory
+  // listing. Wildcards may have no matches, and we follow . and .. directly.
+  static bool _isNamedDirectory(SequenceNode sequence) =>
+      switch (sequence.nodes) {
+        [LiteralNode(:final text)] => text != '.' && text != '..',
+        _ => false,
+      };
+
   /// Returns whether listing this node might return overlapping results.
   bool get canOverlap {
     // A recusive node can never overlap with itself, because it will only ever
@@ -302,7 +324,8 @@ class _ListTreeNode {
 
   /// Adds [validator] to this node's existing validator.
   void addOption(SequenceNode validator) {
-    if (_validator == null) {
+    // A newly recursive leaf has no options to inherit case sensitivity from.
+    if (_validator == null || _validator!.options.isEmpty) {
       _validator =
           OptionsNode([validator], caseSensitive: validator.caseSensitive);
     } else {
@@ -326,16 +349,11 @@ class _ListTreeNode {
 
     // Don't spawn extra [Directory.list] calls when we already know exactly
     // which subdirectories we're interested in.
-    if (_isIntermediate && _caseSensitive) {
-      var resultGroup = StreamGroup<FileSystemEntity>();
-      children!.forEach((sequence, child) {
-        resultGroup.add(child.list(
-            p.join(dir, (sequence.nodes.single as LiteralNode).text),
-            fileSystem,
-            followLinks: followLinks));
-      });
-      resultGroup.close();
-      return resultGroup.stream;
+    final direct = _directChildren.toList();
+    final streams = direct.map((entry) => entry.$2
+        .list(p.join(dir, entry.$1), fileSystem, followLinks: followLinks));
+    if (_validator == null && direct.length == children!.length) {
+      return StreamGroup.merge(streams);
     }
 
     return StreamCompleter.fromFuture(() async {
@@ -347,6 +365,9 @@ class _ListTreeNode {
       await _validateIntermediateChildrenAsync(dir, entities, fileSystem);
 
       var resultGroup = StreamGroup<FileSystemEntity>();
+      for (final stream in streams) {
+        unawaited(resultGroup.add(stream));
+      }
       var resultController = StreamController<FileSystemEntity>(sync: true);
       unawaited(resultGroup.add(resultController.stream));
       for (var entity in entities) {
@@ -380,7 +401,7 @@ class _ListTreeNode {
     for (var entry in children!.entries) {
       var child = entry.value;
       var sequence = entry.key;
-      if (!child._isIntermediate) continue;
+      if (!child._isIntermediate || !_isNamedDirectory(sequence)) continue;
       if (entities.any(
           (entity) => sequence.matches(p.relative(entity.path, from: dir)))) {
         continue;
@@ -416,15 +437,11 @@ class _ListTreeNode {
 
     // Don't spawn extra [Directory.listSync] calls when we already know exactly
     // which subdirectories we're interested in.
-    if (_isIntermediate && _caseSensitive) {
-      return children!.entries.expand((entry) {
-        var sequence = entry.key;
-        var child = entry.value;
-        return child.listSync(
-            p.join(dir, (sequence.nodes.single as LiteralNode).text),
-            fileSystem,
-            followLinks: followLinks);
-      });
+    final direct = _directChildren.toList();
+    final results = direct.expand((entry) => entry.$2
+        .listSync(p.join(dir, entry.$1), fileSystem, followLinks: followLinks));
+    if (_validator == null && direct.length == children!.length) {
+      return results;
     }
 
     List<FileSystemEntity> entities;
@@ -436,7 +453,7 @@ class _ListTreeNode {
     }
     _validateIntermediateChildrenSync(dir, entities, fileSystem);
 
-    return entities.expand((entity) {
+    return results.followedBy(entities.expand((entity) {
       var entities = <FileSystemEntity>[];
       var basename = p.relative(entity.path, from: dir);
       if (_matches(basename)) entities.add(entity);
@@ -452,7 +469,7 @@ class _ListTreeNode {
       }));
 
       return entities;
-    });
+    }));
   }
 
   /// If this is a case-insensitive list, validates that all intermediate
@@ -466,7 +483,7 @@ class _ListTreeNode {
     if (_caseSensitive) return;
 
     children!.forEach((sequence, child) {
-      if (!child._isIntermediate) return;
+      if (!child._isIntermediate || !_isNamedDirectory(sequence)) return;
       if (entities.any(
           (entity) => sequence.matches(p.relative(entity.path, from: dir)))) {
         return;

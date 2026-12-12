@@ -294,6 +294,35 @@ void main() {
     });
 
     group('when case-insensitive', () {
+      test('traverses the current directory explicitly', () async {
+        expect(await list('./FOO/bar', caseSensitive: false),
+            equals([p.join('foo', 'bar')]));
+      });
+
+      test('traverses a parent directory to find a sibling', () async {
+        await d.dir('other', [d.file('file.txt')]).create();
+        expect(await list('foo/../OTHER/**.txt', caseSensitive: false),
+            equals([p.join('other', 'file.txt')]));
+        expect(await list('foo/../OTHER/**.TXT', caseSensitive: false),
+            equals([p.join('other', 'file.txt')]));
+      });
+
+      test('matches a recursive suffix below a literal directory', () async {
+        expect(await list('foo/**QUX', caseSensitive: false),
+            equals([p.join('foo', 'baz', 'qux')]));
+      });
+
+      test('traverses a parent alongside a named directory', () async {
+        await d.file('qux').create();
+        expect(await list('foo/{..,BAZ}/qux', caseSensitive: false),
+            unorderedEquals(['qux', p.join('foo', 'baz', 'qux')]));
+      });
+
+      test('allows an unmatched wildcard below a parent', () async {
+        expect(await list('foo/../missing*/dir/file', caseSensitive: false),
+            isEmpty);
+      });
+
       test('lists literals case-insensitively', () async {
         expect(await list('foo/baz/qux', caseSensitive: false),
             equals([p.join('foo', 'baz', 'qux')]));

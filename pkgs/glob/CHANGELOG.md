@@ -1,3 +1,8 @@
+## 2.2.1-wip
+
+- Fix case-insensitive listing through `.` and `..` and preserve case
+  insensitivity for recursive patterns such as `../dir/**.TXT`.
+
 ## 2.2.0
 
 - Limit option expansion during glob listing (`list()` and `listSync()`) to a
